@@ -11,7 +11,7 @@ A secure timestamp is
 - __cryptographically secure__, meaning that it is essentially impossible to create a fake timestamp.
 - __scalable__, meaning that a single timestamp can prove the age of millions of texts at extremely low cost.
 - __trustless__, meaning that the timestamp can be verified without relying on an authority like a trusted person or organization.
-- __self-sufficient__, meaning that the timestamp is easy to use even after institutional knowledge about it has completely disappeared.
+- __self-sufficient__, meaning that the timestamp is easy to use even after institutional knowledge about it (including this repository and all associated source code) has completely disappeared.
 - __resilient__, meaning that if a few reasonable technical conditions are met, the secure timestamp can persist indefinitely.
 
 For more about the motivation to produce and use secure timestamps, see [this article I wrote](https://www.davidtench.com/timestamp_overview).
