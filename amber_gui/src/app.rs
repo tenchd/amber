@@ -156,7 +156,6 @@ impl AmberApp {
 
         match hash_result {
             Ok(hash) => {
-                println!("{}", HexFmt(hash));
                 let authenticated = self.ver_stat.tree.as_ref().unwrap().tree.verify_hash(hash);
                 self.auth_stat.file_authenticated = Some(authenticated);
                 self.auth_stat.file_auth_status = Some("Done.".to_string());   
