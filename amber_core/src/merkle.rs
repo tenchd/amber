@@ -402,7 +402,7 @@ impl fmt::Display for MerkleProof {
         write!(f, "root hash: {}\n", HexFmt(self.root_hash)).unwrap();
         write!(f, "Proof steps:").unwrap();
         for (i, hash) in self.proof_hashes.iter().enumerate() {
-            let direction = if self.proof_directions[i] { "left" } else { "right" };
+            let direction = if self.proof_directions[i] { "right" } else { "left" };
             write!(f, "\n  {} sibling hash: {}", direction, HexFmt(&hash[..4]))?;
         }      
         Ok(())

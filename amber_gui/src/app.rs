@@ -1869,7 +1869,7 @@ fn footer(ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(space);
             ui.add(egui::github_link_file!(
-                "https://https://github.com/tenchd/amber",
+                "https://github.com/tenchd/amber",
                 "Source code."
             ));
         });
