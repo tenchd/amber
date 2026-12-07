@@ -27,13 +27,13 @@ const CORPUS_MOTIVATION: &str = include_str!("../editable_templates/corpus_motiv
 const USER_DESCRIPTION: &str = include_str!("../editable_templates/user_description.txt");
 
 // Scans corpus top-level directory recursively to gather the files that will be put in the merkle tree.
-pub fn get_filenames_from_directory(path: &PathBuf) -> Vec<PathBuf> {
+pub fn get_filenames_from_directory(path: &PathBuf, proofs: bool) -> Vec<PathBuf> {
     let filepaths: Vec<PathBuf> = WalkDir::new(path)
         .into_iter()
         //.expect("Failed to read directory")
         .filter_map(|entry| {
             let entry = entry.expect("Failed to read directory entry");
-            if entry.file_type().is_file() && !entry.path().to_string_lossy().ends_with("_proof.txt") {
+            if entry.file_type().is_file() && (proofs || !entry.path().to_string_lossy().ends_with("_proof.txt")) {
                 Some(entry.into_path())
             }
             else {
@@ -45,7 +45,7 @@ pub fn get_filenames_from_directory(path: &PathBuf) -> Vec<PathBuf> {
 }
 
 pub fn build_merkle_tree_from_directory(path: &PathBuf) -> Result<MerkleTree, FailureReason> {
-    let filepaths = get_filenames_from_directory(path);
+    let filepaths = get_filenames_from_directory(path, false);
     if filepaths.len() == 0 {
         println!("Directory contains no timestampable files.");
         return Err(FailureReason::EmptyCorpus)
@@ -281,7 +281,7 @@ pub fn make_proof(input_path: &PathBuf, tree_filename: &PathBuf, explain_filenam
     //if the user provided the path to a directory, create a proof for every file in that directory (recursively including subdirectories).
     else {
         println!("Producing merkle proofs for all files in directory {}", input_path.to_string_lossy());
-        let filepaths = get_filenames_from_directory(input_path);
+        let filepaths = get_filenames_from_directory(input_path, true);
         println!("{} files found. Constructing proofs.", filepaths.len());
         let mut first = true;
         for filepath in filepaths {

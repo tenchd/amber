@@ -497,7 +497,7 @@ impl MerkleTree {
             }
             nodes.push(MerkleNode::new_leaf(*hash, index + 1));
         }
-        if nodes.len() < num_leaves {
+        if fossil_hashes.len() < num_leaves {
             println!("The number of merkle nodes is inconsistent with num_leaves from the header line.");
             return Err(FailureReason::MerkleTreeInconsistent);
         } 

@@ -720,7 +720,7 @@ impl AmberApp {
             ui.label(format!("Verified: {}", self.ver_stat.verified.clone().unwrap()));
 
             if self.ver_stat.verified.unwrap() {
-                if self.ver_stat.warnings.is_some() {
+                if !self.ver_stat.warnings.as_ref().unwrap().is_empty() {
                     ui.label("WARNING: while the verification succeeded, the following warnings were emitted:");
                     for warning in self.ver_stat.warnings.as_ref().unwrap() {
                         ui.label(format!("{}", warning));
@@ -884,12 +884,11 @@ impl AmberApp {
         if self.proof_stat.proof_authenticated.is_some() {
             ui.label(format!("Verified: {}", self.proof_stat.proof_authenticated.unwrap()));
             if self.proof_stat.proof_authenticated.unwrap() {
-                ui.label(format!("{}", self.proof_stat.proof_auth_reason.as_ref().unwrap()));
                 ui.label(format!("Corpus identifier: {}", self.proof_stat.proof_id.clone().unwrap()));
                 ui.label(format!("Date: {}", self.proof_stat.proof_date.clone().unwrap()));
                 ui.label(format!("Time: {}", self.proof_stat.proof_time.clone().unwrap()));
 
-                if self.proof_stat.proof_auth_warnings.is_some() {
+                if !self.proof_stat.proof_auth_warnings.as_ref().unwrap().is_empty() {
                     ui.label("WARNING: while the verification succeeded, the following warnings were emitted:");
                     for warning in self.proof_stat.proof_auth_warnings.as_ref().unwrap() {
                         ui.label(format!("{}", warning));
@@ -1018,7 +1017,7 @@ impl AmberApp {
         if self.build_pf_stat.proof_verified {
             ui.label(format!("Proof successfully verified and written to {}_proof.txt", self.build_pf_stat.proven_file.as_ref().unwrap().to_str().unwrap()));
 
-            if self.build_pf_stat.proof_warnings.is_some() {
+            if !self.build_pf_stat.proof_warnings.as_ref().unwrap().is_empty() {
                 ui.label("WARNING: while the process succeeded, the following warnings were emitted:");
                 for warning in self.build_pf_stat.proof_warnings.as_ref().unwrap() {
                     ui.label(format!("{}", warning));
@@ -1758,7 +1757,7 @@ impl AmberApp {
             ui.label(format!("Date: {}", date));
             ui.label(format!("Time: {} UTC", time));
 
-            if self.build_ts_stat.finalize_warnings.is_some() {
+            if !self.build_ts_stat.finalize_warnings.as_ref().unwrap().is_empty() {
                 ui.label("WARNING: while the finalize process succeeded, the following warnings were emitted:");
                 for warning in self.build_ts_stat.finalize_warnings.as_ref().unwrap() {
                     ui.label(format!("{}", warning));

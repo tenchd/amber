@@ -246,7 +246,7 @@ use crate::{MerkleTree, build_merkle_tree_from_directory, merkle::{MerkleProof, 
                     .build()
                     .unwrap();
         let path = &PathBuf::from(settings.get_string("corpus_path").unwrap());
-        let filepaths = crate::get_filenames_from_directory(&path);
+        let filepaths = crate::get_filenames_from_directory(&path, false);
         for filepath in filepaths{
             assert!(timestamped_tree.tree.verify_from_file(&filepath).unwrap(), "file at path {} did not authenticate", filepath.to_string_lossy());
         }
