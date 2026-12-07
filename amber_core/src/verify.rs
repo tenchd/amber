@@ -263,17 +263,35 @@ pub async fn get_current_latest_block() -> Result<usize, FailureReason> {
         .send()
         .await;
 
-    if response_result.is_err() {
-        println!("Blockchain explorer website did not respond.");
-        return Err(FailureReason::NoBlockchainResponse)
-    }
-    let response = response_result.unwrap();
-    let json_string = response.text().await.unwrap();
-    let v: Value = serde_json::from_str(&json_string).unwrap();
-    let block_height: usize = v["currentHeight"].as_u64().unwrap().try_into().unwrap();
-
+    let block_response = match response_result {
+        Ok(response) =>     match check_http_status(response) {
+            Ok(ok_response) => ok_response,
+            Err(reason) => return Err(reason),
+        },
+        Err(_) => {
+            println!("Blockchain explorer website did not respond.");
+            return Err(FailureReason::NoBlockchainResponse);
+        },
+    };
+    
+    let block_string = match block_response.text().await {
+        Ok(text) => text,
+        Err(_) => {
+            println!("Blockchain explorer website did not respond.");
+            return Err(FailureReason::NoBlockchainResponse);
+        }
+    };
+    let v: Value = match serde_json::from_str(&block_string){
+        Ok(value) => value,
+        Err(_) => return Err(FailureReason::UnexpectedBlockchainResponse),
+    };
+    let block_height: usize = {match v["currentHeight"]
+        .as_u64() {
+            Some(value) => value,
+            None => return Err(FailureReason::UnexpectedBlockchainResponse)
+        }}
+        .try_into().unwrap();
     Ok(block_height)
-
 }
 
 // returns an estimate of the satoshi/vbyte fee required to get mined in the next block.
@@ -288,10 +306,20 @@ pub fn get_fee_estimate() -> Result<f64, FailureReason> {
         }
     };
 
-    let fee_string = fee_response.text().unwrap();
-    let v: serde_json::Value = serde_json::from_str(&fee_string).unwrap();
-    //let fields = vec!["fastestFee", "halfHourFee", "hourFee", "economyFee", "minimumFee"];
-    let recommended_fast_fee = v["fastestFee"].as_f64().unwrap();
+    let fee_string = match fee_response.text() {
+        Ok(value) => value,
+        Err(_) => return Err(FailureReason::UnexpectedBlockchainResponse),
+    };
+    
+    let v: Value = match serde_json::from_str(&fee_string){
+        Ok(value) => value,
+        Err(_) => return Err(FailureReason::UnexpectedBlockchainResponse),
+    };
+    let recommended_fast_fee = match v["fastestFee"]
+        .as_f64() {
+            Some(value) => value,
+            None => return Err(FailureReason::UnexpectedBlockchainResponse)
+        };
     let safe_fee = recommended_fast_fee * 1.25;
     Ok(safe_fee)
 }
@@ -348,7 +376,10 @@ pub fn check_confirmations(tx_hash_string: &str) -> Result<usize, FailureReason>
         }
     };
 
-    let v: Value = serde_json::from_str(&json_string).unwrap();
+    let v: Value = match serde_json::from_str(&json_string) {
+                Ok(value) => value,
+        Err(_) => return Err(FailureReason::UnexpectedBlockchainResponse),
+    };
 
     if v["error"] == "not-found-or-invalid-arg" {
         println!(

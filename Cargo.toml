@@ -3,7 +3,7 @@ resolver = "3"
 members = ["amber_core", "amber_gui"]
 
 [profile.release]
-opt-level = 3 # fast and small wasm
+opt-level = 3 
 
 # Optimize all dependencies even in debug builds:
 [profile.dev.package."*"]
