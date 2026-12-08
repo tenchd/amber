@@ -146,7 +146,10 @@ async fn verify_tag_async(
         Err(_) => return Err(FailureReason::UnexpectedBlockchainResponse),
     };
     let block = &b["blocks"][0];
-    let time = block["time"].as_i64().unwrap();
+    let time = match block["time"].as_i64() {
+        Some(value) => value,
+        None => return Err(FailureReason::UnexpectedBlockchainResponse),
+    };
 
     let content = match hex_response.bytes().await {
         Ok(bytes) => bytes,
@@ -156,9 +159,18 @@ async fn verify_tag_async(
         }
     };
 
-    let string_content = std::str::from_utf8(&content).unwrap();
-    let bytes = hex::decode(string_content.trim()).unwrap();
-    let tx: Transaction = deserialize(&bytes).unwrap();
+    let string_content = match std::str::from_utf8(&content) {
+        Ok(value) => value,
+        Err(_) => return Err(FailureReason::UnexpectedBlockchainResponse),
+    };
+    let bytes = match hex::decode(string_content.trim()) {
+        Ok(value) => value,
+        Err(_) => return Err(FailureReason::UnexpectedBlockchainResponse),
+    };
+    let tx: Transaction = match deserialize(&bytes) {
+        Ok(value) => value,
+        Err(_) => return Err(FailureReason::UnexpectedBlockchainResponse),
+    };
 
     for (_vout, output) in tx.output.iter().enumerate() {
         let mut instructions = output.script_pubkey.instructions();

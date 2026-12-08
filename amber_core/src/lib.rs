@@ -317,6 +317,7 @@ pub fn get_version_and_date() -> (String, String) {
 pub enum FailureReason {
     Success, // a true success. checked everything about the timestamp and it all was correct.
     EmptyCorpus, // provided directory has no timestampable files
+    //CorpusNotReadable, // provided directory contains an unreadable directory or file
     MerkleFileNotFound(String), // can't find merkle file
     MerkleFileNotParseable(usize), // code can't read/parse merkle tree file
     MerkleTreeInconsistent, // merkle tree from file isn't valid
@@ -351,7 +352,8 @@ impl std::fmt::Display for FailureReason {
     fn fmt (&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             FailureReason::Success => write!(f, "The timestamp was successfully verified."),
-            FailureReason::EmptyCorpus=> write!(f, "The provided directory has no timestampable files."),
+            FailureReason::EmptyCorpus => write!(f, "The provided directory has no timestampable files."),
+            //FailureReason::CorpusNotReadable => write!(f, "The provided directory contains an unreadable subdirectory or file."),
             FailureReason::MerkleFileNotFound(s) => write!(f, "The provided merkle tree file path {s} could not be found."),
             FailureReason::MerkleFileNotParseable(s) => write!(f, "The file containing the merkle tree could not be parsed. The problem is on line {s} of the file."),
             FailureReason::MerkleTreeInconsistent => write!(f, "The provided merkle tree is inconsistent. Either the number of leaves is wrong, or the internal hashes don't line up."),
