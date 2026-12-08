@@ -155,7 +155,10 @@ pub fn finalize_timestamp(generated_tree_filename: &PathBuf, generated_explain_f
     timestamped_tree.fossilize_tree(generated_tree_filename, &corpus_name)?;
 
     println!("Timestamp verified! Wrote the updated merkle tree file at {}. Deleting temporary untimestamped merkle tree file at {}", generated_tree_filename.to_string_lossy(), unfinished_tree_file.to_string_lossy());
-    std::fs::remove_file(unfinished_tree_file).unwrap();
+    match std::fs::remove_file(unfinished_tree_file){
+        Ok(_) => (),
+        Err(_) => timestamp_warnings.push(Warning::UnfinishedTreeNotDeleted),
+    };
 
     timestamp_warnings.extend(tree_warnings);
     return Ok((timestamped_tree, timestamp_warnings));
@@ -386,6 +389,7 @@ pub enum Warning {
     // this is a success technically because the timestamp WAS found, but the time listed in the file header may be significantly wrong.
     BlockHeightMismatchNonFatal(usize, usize),
     MerkleTreeInconsistentNonfatal(usize), // e.g., internal merkle node from file doesn't match computed, but the root still matches.
+    UnfinishedTreeNotDeleted, //finalize_timestamp fails to delete the unfinished merkle tree file for some reason
 }
 
 impl std::fmt::Display for Warning {
@@ -395,6 +399,7 @@ impl std::fmt::Display for Warning {
             Warning::TimestampMismatchNonFatal(s, t) => write!(f, "While the timestamp verified successfully on the blockchain, the utc timestamp listed in the merkle tree file header ({s}) is wrong; It does not match the true timestamp on the blockchain ({t}). This header value should be corrected."),
             Warning::BlockHeightMismatchNonFatal(s,t) => write!(f, "While the timestamp verified successfully on the blockchain, the block height in the fossil file ({s}) does not match the true block height ({t}) of the transaction containing the timestamp. This header value should be corrected."),
             Warning::MerkleTreeInconsistentNonfatal(s) => write!(f, "An internal node from the computed merkle tree doesn't match the merkle file, but the root hashes still match. The mismatch is node {s}."),
+            Warning::UnfinishedTreeNotDeleted => write!(f, "Failed to delete the unfinished merkle tree file. Delete it manually if you want to save space."),
         }
     }
 }
