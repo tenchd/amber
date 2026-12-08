@@ -1,5 +1,5 @@
 use crate::{
-    FailureReason, Warning, merkle::{MerkleProof, MerkleTree}, tag
+    FailureReason::{self, UnexpectedBlockchainResponse}, Warning, merkle::{MerkleProof, MerkleTree}, tag
 };
 use hex_fmt::HexFmt;
 use bitcoin::{
@@ -71,7 +71,7 @@ async fn verify_tag_async(
             Err(reason) => return Err(reason),
         },
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond1.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -82,7 +82,7 @@ async fn verify_tag_async(
             Err(reason) => return Err(reason),
         },
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond2.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -90,7 +90,7 @@ async fn verify_tag_async(
     let json_string = match json_response.text().await {
         Ok(text) => text,
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond3.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -120,13 +120,15 @@ async fn verify_tag_async(
         block_height
     );
 
+    println!("{}", block_url);
+
     let block_response = match client.get(&block_url).send().await {
         Ok(response) => match check_http_status(response) {
             Ok(response) => response,
             Err(reason) => return Err(reason),
         },
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond4.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -134,7 +136,7 @@ async fn verify_tag_async(
     let block_string = match block_response.text().await {
         Ok(text) => text,
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond5.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -149,7 +151,7 @@ async fn verify_tag_async(
     let content = match hex_response.bytes().await {
         Ok(bytes) => bytes,
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond6.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -269,7 +271,7 @@ pub async fn get_current_latest_block() -> Result<usize, FailureReason> {
             Err(reason) => return Err(reason),
         },
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond7.");
             return Err(FailureReason::NoBlockchainResponse);
         },
     };
@@ -277,7 +279,7 @@ pub async fn get_current_latest_block() -> Result<usize, FailureReason> {
     let block_string = match block_response.text().await {
         Ok(text) => text,
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond8.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -301,7 +303,7 @@ pub fn get_fee_estimate() -> Result<f64, FailureReason> {
     let fee_response = match reqwest::blocking::get(request_url) {
         Ok(response) => response,
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond9.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -363,7 +365,7 @@ pub fn check_confirmations(tx_hash_string: &str) -> Result<usize, FailureReason>
     let json_response = match json_result {
         Ok(response) => response,
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond10.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -371,7 +373,7 @@ pub fn check_confirmations(tx_hash_string: &str) -> Result<usize, FailureReason>
     let json_string = match json_response.text() {
         Ok(text) => text,
         Err(_) => {
-            println!("Blockchain explorer website did not respond.");
+            println!("Blockchain explorer website did not respond11.");
             return Err(FailureReason::NoBlockchainResponse);
         }
     };
@@ -396,8 +398,10 @@ pub fn check_confirmations(tx_hash_string: &str) -> Result<usize, FailureReason>
             if *value == Value::Null {
                 return Ok(0)
             }
-            value.as_u64().unwrap()
-            .try_into().unwrap()
+            match value.as_u64() {
+                Some(value) => value.try_into().unwrap(),
+                None => return Err(UnexpectedBlockchainResponse),
+            }
         },
     };
 
