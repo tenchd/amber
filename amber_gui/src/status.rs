@@ -1,6 +1,6 @@
 use std:: path::PathBuf;
 use egui_file_dialog::FileDialog;
-use amber_core::{FailureReason, merkle::{MerkleTree, TimestampedMerkleTree}};
+use amber_core::{FailureReason, ProofVerifyDetails, TimestampBuildDetails, Warning, merkle::TimestampedMerkleTree};
 use std::sync::mpsc::Receiver;
 
 #[derive(PartialEq)]
@@ -29,10 +29,11 @@ pub struct VerificationStatus {
     pub provided_explain_file: Option<PathBuf>,
     pub verify_attempted: bool,
     pub async_running: bool,
-    pub async_result_rx: Option<Receiver<(bool, Option<TimestampedMerkleTree>, FailureReason)>>,
+    pub async_result_rx: Option<Receiver<Result<(TimestampedMerkleTree, Vec<Warning>), FailureReason>>>,
     pub verified: Option<bool>,
     pub tree: Option<TimestampedMerkleTree>,
     pub reason: Option<FailureReason>,
+    pub warnings: Option<Vec<Warning>>,
     pub show_more: bool, 
     pub tx_hash: Option<String>,
     pub block: Option<String>,
@@ -52,6 +53,7 @@ impl VerificationStatus {
             verified: None,
             tree: None,
             reason: None,
+            warnings: None,
             show_more: false,
             tx_hash: None,
             block: None,
@@ -64,6 +66,7 @@ impl VerificationStatus {
         self.verify_attempted = false;
         self.tree = None;
         self.reason = None;
+        self.warnings = None;
         self.tx_hash = None;
         self.block = None;
         self.utc = None;
@@ -74,6 +77,8 @@ pub struct AuthenticationStatus {
     pub provided_file_dialog: FileDialog,
     pub provided_file: Option<PathBuf>,
     pub auth_attempted: bool,
+    pub auth_running: bool, 
+    pub auth_result_rx: Option<Receiver<Result<[u8; 32], FailureReason>>>,
     pub file_authenticated: Option<bool>,
     pub file_auth_status: Option<String>,
 }
@@ -84,6 +89,8 @@ impl AuthenticationStatus {
             provided_file_dialog: FileDialog::new(),
             provided_file: None,
             auth_attempted: false,
+            auth_running: false,
+            auth_result_rx: None,
             file_authenticated: None,
             file_auth_status: None,
         }
@@ -92,6 +99,8 @@ impl AuthenticationStatus {
     pub fn clear_auth_state(&mut self) {
         self.file_auth_status = None;
         self.file_authenticated = None;
+        self.auth_result_rx = None;
+        self.auth_attempted = false;
     }
 }
 
@@ -102,10 +111,11 @@ pub struct ProofStatus {
     pub provided_file: Option<PathBuf>,
     pub proof_auth_status: Option<String>,
     pub proof_auth_attempted: bool,
-    pub async_result_rx: Option<Receiver<(bool, FailureReason, i64, String, String, String, String, String)>>,
+    pub async_result_rx: Option<Receiver<Result<ProofVerifyDetails, FailureReason>>>,
     pub async_running: bool,
     pub proof_authenticated: Option<bool>,
     pub proof_auth_reason: Option<FailureReason>,
+    pub proof_auth_warnings: Option<Vec<Warning>>,
     pub proof_utc: Option<i64>,
     pub proof_tx_hash: Option<String>,
     pub proof_block: Option<String>,
@@ -128,6 +138,7 @@ impl ProofStatus {
             async_running: false,
             proof_authenticated: None,
             proof_auth_reason: None,
+            proof_auth_warnings: None,
             proof_utc: None,
             proof_tx_hash: None,
             proof_block: None,
@@ -149,10 +160,11 @@ pub struct BuildProofStatus {
     pub proven_file: Option<PathBuf>,
     pub corpus_name: String,
     pub proof_attempted: bool,
-    pub async_result_rx: Option<Receiver<(bool, FailureReason)>>,
+    pub async_result_rx: Option<Receiver<Result<Vec<Warning>, FailureReason>>>,
     pub async_running: bool, 
     pub proof_verified: bool,
     pub proof_reason: Option<FailureReason>,
+    pub proof_warnings: Option<Vec<Warning>>,
     pub proof_string: String,
 }
 
@@ -172,6 +184,7 @@ impl BuildProofStatus {
             async_running: false,
             proof_verified: false,
             proof_reason: None,
+            proof_warnings: None,
             proof_string: "".to_string(),
         }
     }
@@ -183,14 +196,17 @@ pub struct BuildTimestampStatus {
     pub corpus_desc_dialog: FileDialog,
     pub corpus_desc_file: Option<PathBuf>,
     pub corpus_desc: String,
+    pub corpus_desc_status: Option<String>,
     pub corpus_motiv_source: bool,
     pub corpus_motiv_dialog: FileDialog,
     pub corpus_motiv_file: Option<PathBuf>,
     pub corpus_motiv: String,
+    pub corpus_motiv_status: Option<String>,
     pub user_desc_source: bool,
     pub user_desc_dialog: FileDialog,
     pub user_desc_file: Option<PathBuf>,
     pub user_desc: String,
+    pub user_desc_status: Option<String>,
     pub show_signing: bool,
     pub hashes: bool,
     pub hashes_explain: bool,
@@ -203,7 +219,7 @@ pub struct BuildTimestampStatus {
     pub corpus_name: String,
     pub identifier: String,
     pub build_attempted: bool,
-    pub async_result_rx: Option<Receiver<(bool, Option<MerkleTree>, FailureReason, Option<usize>, Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)>>,
+    pub async_result_rx: Option<Receiver<Result<TimestampBuildDetails, FailureReason>>>,
     pub async_running: bool,
     pub build_status: Option<String>,
     pub tree_exists: bool,
@@ -222,12 +238,17 @@ pub struct BuildTimestampStatus {
     pub receiving_address: String,
     pub script: String,
     pub script_attempted: bool,
+    pub script_running: bool,
+    pub script_result_tx: Option<Receiver<Result<(String, f64), FailureReason>>>,
     pub script_status: Option<String>,
     pub find_tx_status: Option<String>,
     pub find_tx_attempted: bool,
+    pub find_tx_running: bool,
+    pub find_tx_result_rx: Option<Receiver<Result<usize, FailureReason>>>,
     pub tx_confirmations: Option<usize>,
     pub finalize_status: Option<String>,
-    pub finalize_async_result_rx: Option<Receiver<(bool, Option<TimestampedMerkleTree>, FailureReason)>>,
+    pub finalize_async_result_rx: Option<Receiver<Result<(TimestampedMerkleTree, Vec<Warning>), FailureReason>>>,
+    pub finalize_warnings: Option<Vec<Warning>>,
     pub finalize_async_running: bool,
     pub tree_verified: bool,
     pub tree_verified_reason: Option<FailureReason>,
@@ -245,14 +266,17 @@ impl BuildTimestampStatus {
             corpus_desc_dialog: FileDialog::new(),
             corpus_desc_file: None,
             corpus_desc: "".to_string(),
+            corpus_desc_status: None,
             corpus_motiv_source: false,
             corpus_motiv_dialog: FileDialog::new(),
             corpus_motiv_file: None,
             corpus_motiv: "".to_string(),
+            corpus_motiv_status: None,
             user_desc_source: false,
             user_desc_dialog: FileDialog::new(),
             user_desc_file: None,
             user_desc: "".to_string(),
+            user_desc_status: None,
             show_signing: false,
             hashes: false,
             hashes_explain: false,
@@ -281,15 +305,20 @@ impl BuildTimestampStatus {
             receiving_address: "".to_string(),
             script: "".to_string(),
             script_attempted: false,
+            script_running: false,
+            script_result_tx: None,
             script_status: None,
             root_hash: None,
             num_leaves: None,
             locktime: None,
             find_tx_status: None,
             find_tx_attempted: false,
+            find_tx_running: false,
+            find_tx_result_rx: None,
             tx_confirmations: None,
             finalize_status: None,
             finalize_async_result_rx: None,
+            finalize_warnings: None,
             finalize_async_running: false,
             tree_verified: false,
             tree_verified_reason: None,
@@ -304,18 +333,21 @@ impl BuildTimestampStatus {
         self.corpus_desc_dialog = FileDialog::new();
         self.corpus_desc_file = None;
         self.corpus_desc = "".to_string();
+        self.corpus_desc_status = None;
     }
 
     pub fn reset_corpus_motiv_state(&mut self) {
         self.corpus_motiv_dialog = FileDialog::new();
         self.corpus_motiv_file = None;
         self.corpus_motiv = "".to_string();
+        self.corpus_motiv_status = None;
     }
 
     pub fn reset_user_desc_state(&mut self) {
         self.user_desc_dialog = FileDialog::new();
         self.user_desc_file = None;
         self.user_desc = "".to_string();
+        self.user_desc_status = None;
     }
 
     pub fn reset_prelim_build_state(&mut self) {
@@ -331,6 +363,7 @@ impl BuildTimestampStatus {
         self.receiving_address = "".to_string();
         self.script = "".to_string();
         self.script_status = None;
+        self.script_result_tx = None;
     }
 
     pub fn reset_find_tx_state(&mut self) {
@@ -338,6 +371,7 @@ impl BuildTimestampStatus {
         self.find_tx_status = None;
         self.tx_confirmations = None;
         self.find_tx_attempted = false;
+        self.find_tx_result_rx = None;
     }
 
     pub fn reset_finalize_state(&mut self) {
@@ -345,5 +379,6 @@ impl BuildTimestampStatus {
         self.tree_verified=  false;
         self.tree_verified_reason = None;
         self.tx_hash_string = "".to_string();
+        self.finalize_warnings = None;
     }
 }

@@ -1,14 +1,17 @@
 Amber is a Rust utility that makes it easy to:
 - create a cryptographically-secure timestamp of a corpus, and
-- verify and use timestamps that others have created
-
-NOTE: this repo is in active development and is not ready for general use.
-
-It is based on the [reference implementation](https://github.com/tenchd/secure_timestamp) associated with the [June 2026 secure timestamp](https://www.davidtench.com/timestamp) of the Project Gutenberg corpus.
+- verify and use timestamps that others have created.
 
 A **secure timestamp** is a digital artifact that can be used to prove with a high degree of certainty that texts from a corpus existed at a particular date (and therefore were not created after that date). This may be valuable in the future if new, hard-to-detect methods of altering or forging documents are invented, because the existence of such methods would cast doubt on the authenticity of genuine digital texts. Proving that a document existed before the forgery methods were created would help to prove the document's authenticity.
 
-For more about the motivation to produce and use secure timestamps, see [this article I wrote](https://www.davidtench.com/timestamp_overview).
+A secure timestamp is
+- __cryptographically secure__, meaning that it is essentially impossible to create a fake timestamp.
+- __scalable__, meaning that a single timestamp can prove the age of millions of texts at extremely low cost.
+- __trustless__, meaning that the timestamp can be verified without relying on an authority like a trusted person or organization.
+- __self-sufficient__, meaning that the timestamp is easy to use even after institutional knowledge about it (including this repository and all associated source code) has completely disappeared.
+- __resilient__, meaning that if a few reasonable technical conditions are met, the secure timestamp can persist indefinitely.
+
+[Click here](https://www.davidtench.com/timestamp_overview) for more information about the risk of digital-historical forgery, and why secure timestamping is necessary.
 
 A secure timestamp consists of several components:
 - A Merkle tree built from all of the files in the corpus
@@ -18,14 +21,10 @@ A secure timestamp consists of several components:
 
 Specifically, the blockchain message contains both the root hash of the Merkle tree and the double SHA256 hash of the explanatory text document. Since the blockchain message is tamper-proof and is inherently timestamped, it establishes the existence of each of the files in the corpus at the time the message was written to the blockchain.
 
-Secure timestamps grow more useful the older they are. A primary design goal of secure timestamps is *self-sufficiency*: a secure timestamp should be usable even after institutional knowledge about it has completely disappeared. Someone who encounters a secure timestamp and has no access to this repository, the creators of the timestamp, or any institutional knowledge about secure timestamps in general, should be able to reconstruct and use the Merkle tree. The only external requirements are that the blockchain message persists (so that it can establish the time at which the timestamp was created), and that the unaltered corpus files are available. The only requirements of this hypothetical future user are that they can understand English and can write code. 
-
 Merkle tree files may be large because they contain information about all files in the corpus. It is possible to create a Merkle proof file which only contains the information required to verify the timestamp for a single specific file in the corpus. This repo also supports the creation, verification and use of Merkle proofs.
 
-This repo includes a secure timestamp of the Project Gutenberg corpus as it existed on June 26, 2026. The Merkle tree file and explanatory document for this timestamp can be found in `amber_core/testing/reference_timestamp/`. In addition, a single file from the corpus and its corresponding Merkle proof file can be found in `amber_core/testing/`.
-
 # Using the code
-Currently, there are two ways to use this repo. You can use the GUI (more beginner-friendly, self-explanatory), or you can use the command line interface (supports more functionality, more carefully tested). The GUI is currently "correct-or-crash". This means that if it enters an incorrect state, it may handle the error gracefully, or it may crash. But it will not produce incorrect output.
+Currently, there are two ways to use this repo. You can use the GUI (more beginner-friendly, self-explanatory), or you can use the command line interface (supports more functionality, more carefully tested).
 
 # Quick Start: GUI Mode
 1. Clone this repo and `cd` into the directory.
@@ -148,7 +147,7 @@ If you want to build a Merkle tree from some other leaf hash file, simply set `h
 ### Second Step: Writing to the Blockchain
 Submit a transaction to the Bitcoin blockchain with a 0-sat output whose script is a single OP_RETURN command which writes the exact 76-byte hash dump contained in `generated_timestamp/tag.txt`. If you are not familiar with how to do this, I recommend you follow [this guide](https://planb.academy/en/tutorials/wallet/desktop/electrum-opreturn-46cd3701-cb52-4dda-8251-9fd10e8f8542). I further recommend that you set a relatively high transaction fee to increase the odds that your transaction is mined quickly, ideally within one or two blocks (the guide indicates how to do this).
 
-Wait until the transaction is mined into a block, and then for five subsequent blocks to be mined. At this point the transaction has been confirmed by six blocks and can be considered secure and final. 
+Wait until the transaction is mined into a block, and then for five subsequent blocks to be mined. At this point the transaction has been confirmed by six blocks and can be considered secure and final. (If you are in a rush, I think you can safely move to the next step after 3 confirmations instead of 6.)
 
 Note the transaction hash of your confirmed blockchain transaction.
 
@@ -173,3 +172,7 @@ You can create your own Merkle proof from an existing timestamp, given one of th
 
 Note that the code will abort if it fails to produce a valid proof for one of the files (because the Merkle tree is invalid, or the file hash doesn't match a Merkle tree leaf, or the timestamp on the blockchain doesn't match, etc.).
 
+# Origin
+Amber is based on the [reference implementation](https://github.com/tenchd/secure_timestamp) associated with the [June 2026 secure timestamp](https://www.davidtench.com/timestamp) of the Project Gutenberg corpus.
+
+This repo includes a secure timestamp of the Project Gutenberg corpus as it existed on June 26, 2026. The Merkle tree file and explanatory document for this timestamp can be found in `amber_core/testing/reference_timestamp/`. In addition, a single file from the corpus and its corresponding Merkle proof file can be found in `amber_core/testing/`.

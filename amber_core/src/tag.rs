@@ -1,11 +1,11 @@
-use std::fs::{File, read_to_string};
+use std::fs::File;
 use std::io::Write;
-use std::path::{Path};
+use std::path::PathBuf;
 use hex_fmt::HexFmt;
 use text_template::Template;
 use std::collections::HashMap;
 
-use crate::{AMBER_VERSION, AMBER_VERSION_DATE};
+use crate::{AMBER_VERSION, AMBER_VERSION_DATE, CORPUS_DESCRIPTION, CORPUS_MOTIVATION, EXPLAIN_TEMPLATE, FailureReason, USER_DESCRIPTION};
 
 // Create the identifier, num_leaves, and root hash part of the tag that will be written to the blockchain.
 pub fn create_chain_tag_prefix(identifier: &str, num_merkle_leaves: u32, merkle_root_hash: [u8; 32]) -> Vec<u8> {
@@ -31,10 +31,8 @@ pub fn create_chain_tag(identifier: &str, num_merkle_leaves: u32, merkle_root_ha
 }
 
 // Inserts relevant details about the merkle tree, target block, day & time, etc. into the explanatory document and writes the document as a txt file.
-pub fn write_document(output_filename: &str, corpus_name: &str, utc: chrono::DateTime<chrono::Utc>, date: &str, time: &str, locktime: usize, identifier: &str, num_merkle_leaves: u32, merkle_root_hash: [u8; 32], corpus_desc: Option<String>, corpus_motiv: Option<String>, user_desc: Option<String>) {
-    let explain_template_filepath = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixed_templates/explain_template.txt");
-    let template_string = read_to_string(explain_template_filepath).unwrap();
-    let template = Template::from(template_string.as_str());
+pub fn write_document(output_filename: &PathBuf, corpus_name: &str, utc: chrono::DateTime<chrono::Utc>, date: &str, time: &str, locktime: usize, identifier: &str, num_merkle_leaves: u32, merkle_root_hash: [u8; 32], corpus_desc: Option<String>, corpus_motiv: Option<String>, user_desc: Option<String>) -> Result<(), FailureReason> {
+    let template = Template::from(EXPLAIN_TEMPLATE);
 
     let mut values: HashMap<&str, &str> = HashMap::new();
     let utc_timestamp = &utc.timestamp().to_string();
@@ -55,12 +53,12 @@ pub fn write_document(output_filename: &str, corpus_name: &str, utc: chrono::Dat
     values.insert("merkle_root_hash", root_hash_hex_string.as_str());
 
     values.insert("corpus_name", corpus_name);
-    let mut corpus_description = read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("editable_templates/corpus_description.txt")).unwrap();
+    let mut corpus_description = CORPUS_DESCRIPTION.to_string();
     if corpus_desc.is_some() {
         corpus_description = corpus_desc.unwrap();
     }
     values.insert("corpus_description", &corpus_description);
-    let mut corpus_motivation = read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("editable_templates/corpus_motivation.txt")).unwrap();
+    let mut corpus_motivation = CORPUS_MOTIVATION.to_string();
     if corpus_motiv.is_some() {
         corpus_motivation = corpus_motiv.unwrap();
     }
@@ -68,7 +66,7 @@ pub fn write_document(output_filename: &str, corpus_name: &str, utc: chrono::Dat
     let version_string = &AMBER_VERSION.to_string();
     values.insert("version", version_string);
     values.insert("version_date", AMBER_VERSION_DATE);
-    let mut user_description = read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("editable_templates/user_description.txt")).unwrap();
+    let mut user_description = USER_DESCRIPTION.to_string();
     if user_desc.is_some() {
         user_description = user_desc.unwrap();
     }
@@ -80,26 +78,12 @@ pub fn write_document(output_filename: &str, corpus_name: &str, utc: chrono::Dat
 
     let text = template.try_fill_in(&values).unwrap().to_string();
 
-    let mut file = File::create(output_filename).expect("failed to create file");
-    file.write_all(&text.into_bytes()).expect("couldn't write file");
-
-    // let settings = Config::builder()
-    //                 .add_source(config::File::with_name("config"))
-    //                 .build()
-    //                 .unwrap();
-
-    // let private_key_path = settings.get_string("private_key_path").unwrap();
-    // let public_key_path = settings.get_string("public_key_path").unwrap();
-    // let merkle_root_hash_string = format!("{}", HexFmt(merkle_root_hash));
-
-    // let sh_output = Command::new("sh")
-    //                             .arg("sign.sh")
-    //                             .arg(private_key_path)
-    //                             .arg(public_key_path)
-    //                             .arg(merkle_root_hash_string)
-    //                             .arg(date)
-    //                             .arg(output_filename)
-    //                             .output()
-    //                             .expect("failed to execute process");
-    // println!("Outcome of signing with private key: {}", String::from_utf8(sh_output.stdout).unwrap());
+    let mut file = match File::create(output_filename) {
+        Ok(value) => value,
+        Err(_) => return Err(FailureReason::PathNotWriteable),
+    };
+    if file.write_all(&text.into_bytes()).is_err() {
+        return Err(FailureReason::PathNotWriteable)
+    };
+    Ok(())
 }

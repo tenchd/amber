@@ -1,5 +1,7 @@
 
 use std::fs::read_to_string;
+use std::sync::mpsc::TryRecvError;
+use std::panic::{self, AssertUnwindSafe};
 
 use amber_core::FailureReason;
 use crate::status::{AuthenticationStatus, BuildProofStatus, BuildTimestampStatus, Page, ProofStatus, VerificationStatus};
@@ -8,32 +10,38 @@ use chrono;
 use std::sync::mpsc;
 use std::thread;
 
+/// Runs `work`. If it panics, returns the panic message as FailureReason::Internal instead.
+fn catch_panic<T>(work: impl FnOnce() -> T) -> Result<T, FailureReason> {
+    panic::catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
+        // A panic's payload is usually a &'static str or a String, depending on how it was raised.
+        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic".to_string()
+        };
+        FailureReason::Internal(msg)
+    })
+}
+
 pub fn convert_utc_to_datetime(utc_seconds: i64) -> (String, String) {
     let utc = chrono::DateTime::from_timestamp(utc_seconds, 0).unwrap();
-    let date = format!("{}", utc.format("%B %e, %Y").to_string());
+    let date = format!("{}", utc.format("%B %-d, %Y").to_string());
     let time = format!("{}", utc.format("%H:%M").to_string());
     (date, time)
 }
 
-/// We derive Deserialize/Serialize so we can persist app state on shutdown.
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(default)] // if we add new fields, give them default values when deserializing old state
-pub struct TemplateApp {
-    #[serde(skip)]
+pub struct AmberApp {
     page: Page,
-    #[serde(skip)]
     ver_stat: VerificationStatus,
-    #[serde(skip)]
     auth_stat: AuthenticationStatus,
-    #[serde(skip)]
     proof_stat: ProofStatus,
-    #[serde(skip)]
     build_pf_stat: BuildProofStatus,
-    #[serde(skip)]
     build_ts_stat: BuildTimestampStatus,
 }
 
-impl Default for TemplateApp {
+impl Default for AmberApp {
     fn default() -> Self {
         Self {
             page: Page::Welcome,
@@ -46,20 +54,10 @@ impl Default for TemplateApp {
     }
 }
 
-impl TemplateApp {
+impl AmberApp {
     /// Called once before the first frame.
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // This is also where you can customize the look and feel of egui using
-        // `cc.egui_ctx.set_visuals` and `cc.egui_ctx.set_fonts`.
-
-        // Load previous app state (if any).
-        // Note that you must enable the `persistence` feature for this to work.
-        if let Some(storage) = cc.storage {
-            eframe::get_value(storage, eframe::APP_KEY).unwrap_or_default()
-        } else {
-            Default::default()
-        }
-
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        Default::default()
     }    
     
     fn jump_to(&mut self, target: Page) {
@@ -84,36 +82,59 @@ impl TemplateApp {
         let explain_filepath = self.ver_stat.provided_explain_file.clone();
 
         thread::spawn(move || {
-            let result = amber_core::verify_tree_async(tree_filepath.unwrap(), explain_filepath.unwrap()); 
+            let result = catch_panic(|| {
+                amber_core::verify_tree(&tree_filepath.unwrap(), &explain_filepath.unwrap())
+            })
+            .unwrap_or_else(|reason| Err(reason));
             let _ = tx.send(result);
         });
     }
 
     fn finish_verify(&mut self) {
-        if let Some(rx) = &self.ver_stat.async_result_rx {
-            if let Ok((result, tree, reason)) = rx.try_recv() {
-                self.ver_stat.async_result_rx = None;
-                self.ver_stat.async_running = false;
-                self.ver_stat.verified = Some(result);
+        let Some(rx) = &self.ver_stat.async_result_rx else { return };
+        let result = match rx.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return, // still running; check again next frame
+            Err(TryRecvError::Disconnected) => 
+                Err(FailureReason::Internal("the background task stopped without reporting a result".to_string())),
+        };
+        match result {
+            Ok((tree, warnings)) => {
+                self.ver_stat.verified = Some(true);
+                self.ver_stat.reason = Some(FailureReason::Success);
+                self.ver_stat.tree = Some(tree);
+                self.ver_stat.warnings = Some(warnings);
+            },
+            Err(reason) => {
+                self.ver_stat.verified = Some(false);
                 self.ver_stat.reason = Some(reason);
-                self.ver_stat.tree = tree;
-                if self.ver_stat.verified.unwrap() {
-                    self.ver_stat.tx_hash = Some(format!("{}", HexFmt(self.ver_stat.tree.as_ref().unwrap().tx_hash)));
-                    self.ver_stat.block = Some(self.ver_stat.tree.as_ref().unwrap().block_height.to_string());
-                    self.ver_stat.utc = Some(self.ver_stat.tree.as_ref().unwrap().utc_timestamp);
-                }
-            }
+            },
+        };
+        self.ver_stat.async_result_rx = None;
+        self.ver_stat.async_running = false;
+        if self.ver_stat.verified.unwrap() {
+            self.ver_stat.tx_hash = Some(format!("{}", HexFmt(self.ver_stat.tree.as_ref().unwrap().tx_hash)));
+            self.ver_stat.block = Some(self.ver_stat.tree.as_ref().unwrap().block_height.to_string());
+            self.ver_stat.utc = Some(self.ver_stat.tree.as_ref().unwrap().utc_timestamp);
         }
     }
 
-    fn authenticate_file(&mut self) {
+    fn start_authenticate_file(&mut self) {
         if self.ver_stat.verified.unwrap() {
             self.auth_stat.auth_attempted = true;
             if self.ver_stat.tree.is_some() && self.auth_stat.provided_file.is_some() {
-                let auth_file = self.auth_stat.provided_file.as_ref().unwrap().to_str().unwrap();
-                let result = self.ver_stat.tree.as_ref().unwrap().tree.verify_from_file(auth_file);
-                self.auth_stat.file_authenticated = Some(result);
-                self.auth_stat.file_auth_status = Some("Done.".to_string());
+                let auth_file = self.auth_stat.provided_file.clone().unwrap();
+                self.auth_stat.auth_running = true;
+                let (tx, rx) = mpsc::channel();
+                self.auth_stat.auth_result_rx = Some(rx);
+                thread::spawn(move || {
+                    let result = catch_panic(|| {
+                        amber_core::merkle::double_hash_from_file(&auth_file)
+                    })
+                    .unwrap_or_else(|reason| Err(reason));
+                    let _ = tx.send(result);
+                });
+
             }
             else {
                 self.auth_stat.file_auth_status = Some("You must specify a file to authenticate.".to_string());
@@ -125,8 +146,30 @@ impl TemplateApp {
         }
     }
 
+    fn finish_authenticate_file(&mut self) {
+        let Some(rx) = &self.auth_stat.auth_result_rx else { return };
+        let hash_result = match rx.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return, // still running; check again next frame
+            Err(TryRecvError::Disconnected) => Err(FailureReason::Internal("the background task stopped without reporting a result".to_string())),
+        };
+
+        match hash_result {
+            Ok(hash) => {
+                let authenticated = self.ver_stat.tree.as_ref().unwrap().tree.verify_hash(hash);
+                self.auth_stat.file_authenticated = Some(authenticated);
+                self.auth_stat.file_auth_status = Some("Done.".to_string());   
+            },
+            Err(reason) => {
+                self.auth_stat.file_auth_status = Some(format!("Couldn't authenticate for the following reason: {reason}"));
+            },
+        }
+        self.auth_stat.auth_running = false;
+        self.auth_stat.auth_result_rx = None;
+    }
+
     fn start_verify_proof(&mut self) {
-        if self.proof_stat.provided_file.is_some() && self.proof_stat.provided_file.is_some() {
+        if self.proof_stat.provided_file.is_some() && self.proof_stat.provided_proof_file.is_some() {
 
             self.proof_stat.proof_auth_attempted = true;
             let (tx, rx) = mpsc::channel();
@@ -137,7 +180,10 @@ impl TemplateApp {
             let file_path = self.proof_stat.provided_file.clone().unwrap();
 
             thread::spawn(move || {
-                let result = amber_core::verify_proof_async(file_path, proof_file_path);
+                let result = catch_panic(|| {
+                    amber_core::verify_proof(&file_path, &proof_file_path)
+                })
+                .unwrap_or_else(|reason| Err(reason));
                 let _ = tx.send(result);
             });
         }
@@ -147,25 +193,38 @@ impl TemplateApp {
     }
 
     fn finish_verify_proof(&mut self) {
-        if let Some(rx) = &self.proof_stat.async_result_rx {
-            if let Ok((verified, reason, utc, tx_hash, block, date, time, identifier)) = rx.try_recv() {
-                self.proof_stat.async_result_rx = None;
-                self.proof_stat.async_running = false;
-                self.proof_stat.proof_authenticated = Some(verified);
+        let Some(rx) = &self.proof_stat.async_result_rx else { return };
+        let proof_verify_result = match rx.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return, // still running; check again next frame
+            // (bool, FailureReason, Option<i64>, String, String, Option<String>, Option<String>, String)
+            Err(TryRecvError::Disconnected) => 
+                Err(FailureReason::Internal("the background task stopped without reporting a result".to_string())),
+        };
+
+        match proof_verify_result {
+            Ok(details) => {
+                self.proof_stat.proof_authenticated = Some(details.verified);
+                self.proof_stat.proof_auth_warnings = Some(details.warnings);
+                self.proof_stat.proof_utc = Some(details.utc_timestamp);
+                self.proof_stat.proof_tx_hash = Some(details.tx_hash);
+                self.proof_stat.proof_block = Some(details.block);
+                self.proof_stat.proof_date = Some(details.date);
+                self.proof_stat.proof_time = Some(details.time);
+                self.proof_stat.proof_id = Some(details.identifier);
+            },
+            Err(reason) => {
+                self.proof_stat.proof_authenticated = Some(false);
                 self.proof_stat.proof_auth_reason = Some(reason);
-                self.proof_stat.proof_utc = Some(utc);
-                self.proof_stat.proof_tx_hash = Some(tx_hash);
-                self.proof_stat.proof_block = Some(block);
-                self.proof_stat.proof_date = Some(date);
-                self.proof_stat.proof_time = Some(time);
-                self.proof_stat.proof_id = Some(identifier);
-                self.proof_stat.proof_auth_status = Some("Proof verification complete.".to_string());
-            }
+            },
         }
+        self.proof_stat.proof_auth_status = Some("Proof verification complete.".to_string());
+        self.proof_stat.async_running = false;
+        self.proof_stat.async_result_rx = None;
     }
 
     fn start_build_proof(&mut self) {
-        if self.build_pf_stat.proven_file.is_some() && self.build_pf_stat.merkle_file.is_some() {
+        if self.build_pf_stat.proven_file.is_some() && self.build_pf_stat.merkle_file.is_some() && self.build_pf_stat.explain_file.is_some() {
             self.build_pf_stat.proof_attempted = true;
             let (tx, rx) = mpsc::channel();
             self.build_pf_stat.async_result_rx = Some(rx);
@@ -177,32 +236,42 @@ impl TemplateApp {
             let corpus_name = self.build_pf_stat.corpus_name.clone();
 
             thread::spawn(move || {
-                let result = amber_core::build_proof_async(file_path, merkle_path, explain_path, &corpus_name);
+                let result = catch_panic(|| {
+                    amber_core::make_proof(&file_path, &merkle_path, &explain_path, &corpus_name)
+                })
+                .unwrap_or_else(|reason| Err(reason));
                 let _ = tx.send(result);
             });
         }
     }
 
     fn finish_build_proof(&mut self) {
-        if let Some(rx) = &self.build_pf_stat.async_result_rx {
-            if let Ok((result, reason)) = rx.try_recv() {
-                self.build_pf_stat.async_result_rx = None;
-                self.build_pf_stat.async_running = false;
-                if result {
-                    self.build_pf_stat.status = Some("Wrote proof to file.".to_string());
-                    self.build_pf_stat.proof_verified = true;
-                    let file_path_buf = self.build_pf_stat.proven_file.clone().unwrap();
-                    let file_path = file_path_buf.to_str().unwrap();
-                    let output_path = file_path.to_owned() + "_proof.txt";
-                    self.build_pf_stat.proof_string = read_to_string(output_path).unwrap();
-                }
-                else {
-                    self.build_pf_stat.status = Some("Could not make proof file.".to_string());
-                    self.build_pf_stat.proof_verified = false;
-                    self.build_pf_stat.proof_reason = Some(reason);
-                }
-            }
+        let Some(rx) = &self.build_pf_stat.async_result_rx else { return };
+        let warnings_result = match rx.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return, // still running; check again next frame
+            Err(TryRecvError::Disconnected) => 
+                Err(FailureReason::Internal("the background task stopped without reporting a result".to_string())),
+        };
+
+        match warnings_result {
+            Ok(warnings) => {
+                self.build_pf_stat.status = Some("Wrote proof to file.".to_string());
+                self.build_pf_stat.proof_verified = true;
+                let file_path_buf = self.build_pf_stat.proven_file.clone().unwrap();
+                let file_path = file_path_buf.to_str().unwrap();
+                let output_path = file_path.to_owned() + "_proof.txt";
+                self.build_pf_stat.proof_string = read_to_string(output_path).unwrap();
+                self.build_pf_stat.proof_warnings = Some(warnings);
+            },
+            Err(reason) => {
+                self.build_pf_stat.status = Some("Could not make proof file.".to_string());
+                self.build_pf_stat.proof_verified = false;
+                self.build_pf_stat.proof_reason = Some(reason);
+            },
         }
+        self.build_pf_stat.async_result_rx = None;
+        self.build_pf_stat.async_running = false;
     }
 
     fn build_valid(&mut self) -> bool {
@@ -225,8 +294,21 @@ impl TemplateApp {
             }
         }
 
+        // ensure that the identifier string is entirely graphic ASCII characters
+        let mut identifier_graphic = true;
+        for character in self.build_ts_stat.identifier.chars() {
+            identifier_graphic = identifier_graphic && character.is_ascii_graphic();
+        }
+
+        // ensure identifier is exactly 8 characters long
+        let identifier_valid = self.build_ts_stat.identifier.len() == 8 && identifier_graphic;
+
+        if ! identifier_valid {
+            self.build_ts_stat.build_status = Some("Your identifier must be exactly 8 ASCII characters with no whitespace or control characters.".to_string());
+        }
+
         let inputs_valid = self.build_ts_stat.corpus_name != "".to_string() &&
-                                    self.build_ts_stat.identifier != "".to_string() &&
+                                    identifier_valid &&
                                     self.build_ts_stat.output_dir.is_some();
 
         corpus_valid && inputs_valid
@@ -271,7 +353,10 @@ impl TemplateApp {
             let output_dir = self.build_ts_stat.output_dir.clone().unwrap();
             
             thread::spawn(move || {
-                let result = amber_core::build_timestamp_async(corpus_name, identifier, hashes_source, hash_file, directory, corpus_desc, corpus_motiv, user_desc, output_dir);
+                let result = catch_panic(|| {
+                    amber_core::build_timestamp_gui(corpus_name, identifier, hashes_source, hash_file, directory, corpus_desc, corpus_motiv, user_desc, output_dir)
+                })
+                .unwrap_or_else(|reason| Err(reason));
                 let _ = tx.send(result);
             });
             
@@ -279,28 +364,34 @@ impl TemplateApp {
     }
 
     fn finish_build_timestamp(&mut self) {
-        if let Some(rx) = &self.build_ts_stat.async_result_rx {
-            if let Ok((succeeded, tree, reason, locktime, tree_filename, explain_filename, tag_filename)) = rx.try_recv() {
-                self.build_ts_stat.async_running = false;
-                self.build_ts_stat.async_result_rx = None;
-                if succeeded {
-                    self.build_ts_stat.root_hash = Some(format!("{}", HexFmt(tree.as_ref().unwrap().get_root_hash())));
-                    self.build_ts_stat.num_leaves = Some(tree.as_ref().unwrap().num_leaves);
-                    self.build_ts_stat.locktime = locktime;
-                    self.build_ts_stat.tree_exists = true;
-                    self.build_ts_stat.tree_file = tree_filename;
-                    self.build_ts_stat.explain_file = explain_filename;
-                    let explain_path = self.build_ts_stat.explain_file.as_ref().unwrap();
-                    self.build_ts_stat.explain_string = std::fs::read_to_string(explain_path).unwrap();
-                    let tag_path = tag_filename.as_ref().unwrap();
-                    self.build_ts_stat.tag_string = std::fs::read_to_string(tag_path).unwrap();
-                }
-                else {
-                    self.build_ts_stat.tree_exists = false;
-                    self.build_ts_stat.build_status = Some(format!("The build failed for the following reason: {}", reason));
-                }
-            }
+        let Some(rx) = &self.build_ts_stat.async_result_rx else { return };
+        let result = match rx.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return, // still running; check again next frame
+            Err(TryRecvError::Disconnected) => 
+                Err(FailureReason::Internal("the background task stopped without reporting a result".to_string())),
+        };
+        match result {
+            Ok(details) => {
+                self.build_ts_stat.root_hash = Some(format!("{}", HexFmt(details.tree.get_root_hash())));
+                self.build_ts_stat.num_leaves = Some(details.tree.num_leaves);
+                self.build_ts_stat.locktime = Some(details.locktime);
+                self.build_ts_stat.tree_exists = true;
+                self.build_ts_stat.tree_file = Some(details.tree_filename);
+                self.build_ts_stat.explain_file = Some(details.explain_filename);
+                let explain_path = self.build_ts_stat.explain_file.as_ref().unwrap();
+                self.build_ts_stat.explain_string = std::fs::read_to_string(explain_path).unwrap();
+                let tag_path = details.tag_filename;
+                self.build_ts_stat.tag_string = std::fs::read_to_string(tag_path).unwrap();
+
+            },
+            Err(reason) => {
+                self.build_ts_stat.tree_exists = false;
+                self.build_ts_stat.build_status = Some(format!("The build failed for the following reason: {}", reason));
+            },
         }
+        self.build_ts_stat.async_running = false;
+        self.build_ts_stat.async_result_rx = None;
     }
 
     fn examine_explain_file(&mut self, ui: &mut egui::Ui) {
@@ -319,38 +410,80 @@ impl TemplateApp {
             });
     }
 
-    fn compute_script(&mut self) {
+    fn start_compute_script(&mut self) {
+        let (tx, rx) = mpsc::channel();
         self.build_ts_stat.script_attempted = true;
+        self.build_ts_stat.script_running = true;
+        self.build_ts_stat.script_result_tx = Some(rx);
         self.build_ts_stat.script_status = Some("Looking up transaction on the blockchain...".to_string());
         let receiving_address = self.build_ts_stat.receiving_address.clone();
         let balance = self.build_ts_stat.balance.clone();
         let tag = self.build_ts_stat.tag_string.clone();
-        let (result, fee, reason) = amber_core::generate_op_return_script(&receiving_address, balance, &tag);
-        if result.is_some() && fee.is_some() {
-            self.build_ts_stat.script = result.unwrap();
-            self.build_ts_stat.script_status = None;
-        }
-        else {
-            if reason == FailureReason::BalanceTooLow {
-                let expected_fee = fee.unwrap();
-                self.build_ts_stat.script_status = Some(format!("Script generation failed because you entered a balance that was too low. Right now the cost of writing your message to the blockchain is about {} mBTC, so you need a balance that is at least that high.", expected_fee));
-            }
-            else {
-                self.build_ts_stat.script_status = Some(format!("Script generation failed for the following reason: {}", reason));
-            }
-        }
+
+        thread::spawn(move || {
+            let result = catch_panic(|| {
+                amber_core::generate_op_return_script(&receiving_address, balance, &tag)
+            })
+            .unwrap_or_else(|reason| Err(reason));
+            let _ = tx.send(result);
+        });
     }
 
-    fn find_tx(&mut self) {
+    fn finish_compute_script(&mut self) {
+        let Some(rx) = &self.build_ts_stat.script_result_tx else { return };
+        let result = match rx.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return, // still running; check again next frame
+            Err(TryRecvError::Disconnected) => Err(FailureReason::Internal("the background task stopped without reporting a result".to_string())),
+        };
+
+        match result {
+            Ok((script, _fee)) => {
+                self.build_ts_stat.script = script;
+                self.build_ts_stat.script_status = None;
+            },
+            Err(reason) => {
+                self.build_ts_stat.script_status = Some(format!("Script generation failed for the following reason: {}", reason));
+            },
+        }
+        self.build_ts_stat.script_running = false;
+        self.build_ts_stat.script_result_tx = None;
+    }
+
+    fn start_find_tx(&mut self) {
+        let (tx, rx) = mpsc::channel();
         self.build_ts_stat.find_tx_attempted = true;
+        self.build_ts_stat.find_tx_running = true;
+        self.build_ts_stat.find_tx_result_rx = Some(rx);
         let tx_hash_string = self.build_ts_stat.tx_hash_string.clone();
-        let (result, reason) = amber_core::check_confirmations(&tx_hash_string);
-        if result.is_none() {
-            self.build_ts_stat.find_tx_status = Some(format!("Could not find the transaction for the following reason: {}", reason));
+
+        thread::spawn(move || {
+            let result = catch_panic(|| {
+                amber_core::check_confirmations(&tx_hash_string)
+            })
+            .unwrap_or_else(|reason| Err(reason));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn finish_find_tx(&mut self) {
+        let Some(rx) = &self.build_ts_stat.find_tx_result_rx else { return };
+        let result = match rx.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return, // still running; check again next frame
+            Err(TryRecvError::Disconnected) => Err(FailureReason::Internal("the background task stopped without reporting a result".to_string())),
+        };
+
+        match result {
+            Ok(value) => {
+                self.build_ts_stat.tx_confirmations = Some(value);
+            },
+            Err(reason) => {
+                self.build_ts_stat.find_tx_status = Some(format!("Could not find the transaction for the following reason: {}", reason));
+            },
         }
-        else {
-            self.build_ts_stat.tx_confirmations = result;
-        }
+        self.build_ts_stat.find_tx_running = false;
+        self.build_ts_stat.find_tx_result_rx = None;
     }
 
     fn start_finalize_timestamp(&mut self) {
@@ -362,42 +495,53 @@ impl TemplateApp {
         let explain_file = self.build_ts_stat.explain_file.clone().unwrap();
         let corpus_name = self.build_ts_stat.corpus_name.clone();
         let identifier = self.build_ts_stat.identifier.clone();
-        let (tx_hash_option, reason) = amber_core::parse_hash(&self.build_ts_stat.tx_hash_string);
+        let tx_hash_result = amber_core::parse_hash(&self.build_ts_stat.tx_hash_string);
 
-        if tx_hash_option.is_none() {
-            self.build_ts_stat.finalize_status = Some(format!("The process failed for the following reason: {}", reason));
-            self.build_ts_stat.tree_verified_reason = Some(reason);
-        }
-        else {
-            let tx_hash = tx_hash_option.unwrap();
-            thread::spawn(move || {
-                let result = amber_core::finalize_timestamp_async(tree_file, explain_file, &corpus_name, &identifier, tx_hash);
+        match tx_hash_result {
+            Ok(tx_hash) => {thread::spawn(move || {
+                let result = catch_panic(|| {
+                    amber_core::finalize_timestamp(&tree_file, &explain_file, &corpus_name, &identifier, tx_hash)
+                })
+                .unwrap_or_else(|reason| Err(reason));
                 let _ = tx.send(result);
             });
+
+            },
+            Err(reason) => {
+                self.build_ts_stat.finalize_status = Some(format!("The process failed for the following reason: {}", reason));
+                self.build_ts_stat.tree_verified_reason = Some(reason);
+            }
         }
     }
 
     fn finish_finalize_timestamp(&mut self) {
-        if let Some(rx) = &self.build_ts_stat.finalize_async_result_rx {
-            if let Ok((result, tree, reason)) = rx.try_recv() {
-                self.build_ts_stat.tree_verified = result;
-                self.build_ts_stat.tree_verified_reason = Some(reason);
-                self.build_ts_stat.finalize_async_running = false;
-                self.build_ts_stat.finalize_async_result_rx = None;
+        let Some(rx) = &self.build_ts_stat.finalize_async_result_rx else { return };
+        let result = match rx.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return, // still running; check again next frame
+            Err(TryRecvError::Disconnected) => Err(FailureReason::Internal("the background task stopped without reporting a result".to_string())),
+        };
 
+        match result {
+            Ok((tree, warnings)) => {
+                self.build_ts_stat.tree_verified = true;
                 let tree_path_buf = self.build_ts_stat.tree_file.clone().unwrap();
                 let tree_path = tree_path_buf.to_str().unwrap();
-                if result {
-                    self.build_ts_stat.finalize_status = Some(format!("Timestamp verified on the blockchain! \nTimestamped merkle tree file written to {}", tree_path));
-                    self.build_ts_stat.utc = tree.as_ref().unwrap().utc_timestamp;
-                    self.build_ts_stat.block_height = tree.as_ref().unwrap().block_height;
-                    self.build_ts_stat.tx_hash_string = format!("{}", HexFmt(tree.unwrap().tx_hash));
-                }
-                else {
-                    self.build_ts_stat.finalize_status = Some("The timestamp failed to verify on the blockchain.".to_string());
-                }
-            }
+                self.build_ts_stat.finalize_status = Some(format!("Timestamp verified on the blockchain! \nTimestamped merkle tree file written to {}", tree_path));
+                self.build_ts_stat.utc = tree.utc_timestamp;
+                self.build_ts_stat.block_height = tree.block_height;
+                self.build_ts_stat.tx_hash_string = format!("{}", HexFmt(tree.tx_hash));
+                self.build_ts_stat.finalize_warnings = Some(warnings);
+
+            },
+            Err(reason) => {
+                self.build_ts_stat.tree_verified = false;
+                self.build_ts_stat.tree_verified_reason = Some(reason);
+                self.build_ts_stat.finalize_status = Some(format!("The build failed for the following reason: {}", self.build_ts_stat.tree_verified_reason.as_ref().unwrap()));
+            },
         }
+        self.build_ts_stat.finalize_async_running = false;
+        self.build_ts_stat.finalize_async_result_rx = None;
     }
 
     fn page_welcome(&mut self, ui: &mut egui::Ui) {
@@ -501,6 +645,9 @@ impl TemplateApp {
         if self.ver_stat.async_running {
             self.finish_verify();
         }
+        if self.auth_stat.auth_running {
+            self.finish_authenticate_file();
+        }
 
         ui.heading("Verify Files with a Secure Timestamp");
 
@@ -573,9 +720,11 @@ impl TemplateApp {
             ui.label(format!("Verified: {}", self.ver_stat.verified.clone().unwrap()));
 
             if self.ver_stat.verified.unwrap() {
-                if self.ver_stat.reason.as_ref().unwrap() != &FailureReason::Success {
-                    ui.label("WARNING: while the verification succeeded, the following warning was emitted:");
-                    ui.label(format!("{}", self.ver_stat.reason.as_ref().unwrap()));
+                if !self.ver_stat.warnings.as_ref().unwrap().is_empty() {
+                    ui.label("WARNING: while the verification succeeded, the following warnings were emitted:");
+                    for warning in self.ver_stat.warnings.as_ref().unwrap() {
+                        ui.label(format!("{}", warning));
+                    }
                 }
                 let (date, time) = convert_utc_to_datetime(self.ver_stat.utc.clone().unwrap());
                 ui.label(format!("Corpus identifier: {}", self.ver_stat.tree.as_ref().unwrap().identifier));
@@ -624,9 +773,14 @@ impl TemplateApp {
             if self.auth_stat.provided_file.is_some(){
                 ui.label(format!("File to authenticate: {:?}", self.auth_stat.provided_file.clone().unwrap()));
                 //if ui.button("Authenticate file").clicked() {
-                if ui.add_enabled(!self.auth_stat.auth_attempted, egui::Button::new("Authenticate file")).clicked() {
+                if ui.add_enabled(!self.auth_stat.auth_attempted && !self.auth_stat.auth_running, egui::Button::new("Authenticate file")).clicked() {
                     self.auth_stat.clear_auth_state();
-                    self.authenticate_file();
+                    self.start_authenticate_file();
+                }
+
+                if self.auth_stat.auth_running {
+                    ui.spinner();
+                    ui.label("Authenticating file...");
                 }
 
                 if self.auth_stat.file_auth_status.is_some() {
@@ -730,10 +884,16 @@ impl TemplateApp {
         if self.proof_stat.proof_authenticated.is_some() {
             ui.label(format!("Verified: {}", self.proof_stat.proof_authenticated.unwrap()));
             if self.proof_stat.proof_authenticated.unwrap() {
-                ui.label(format!("{}", self.proof_stat.proof_auth_reason.as_ref().unwrap()));
                 ui.label(format!("Corpus identifier: {}", self.proof_stat.proof_id.clone().unwrap()));
                 ui.label(format!("Date: {}", self.proof_stat.proof_date.clone().unwrap()));
                 ui.label(format!("Time: {}", self.proof_stat.proof_time.clone().unwrap()));
+
+                if !self.proof_stat.proof_auth_warnings.as_ref().unwrap().is_empty() {
+                    ui.label("WARNING: while the verification succeeded, the following warnings were emitted:");
+                    for warning in self.proof_stat.proof_auth_warnings.as_ref().unwrap() {
+                        ui.label(format!("{}", warning));
+                    }
+                }
 
                 if !self.proof_stat.show_more {
                     if ui.button("Show more information").clicked() {
@@ -843,7 +1003,7 @@ impl TemplateApp {
             ui.label(format!("Corpus name will be listed as: \"{}\" in the proof file.", &self.build_pf_stat.corpus_name));
         }
 
-        if self.build_pf_stat.corpus_name != "".to_string() && self.build_pf_stat.proven_file.is_some() && self.build_pf_stat.merkle_file.is_some() {
+        if self.build_pf_stat.corpus_name != "".to_string() && self.build_pf_stat.proven_file.is_some() && self.build_pf_stat.merkle_file.is_some() && self.build_pf_stat.explain_file.is_some() {
             if ui.add_enabled(!self.build_pf_stat.proof_attempted, egui::Button::new("Create proof")).clicked() {
                 self.start_build_proof();
             }
@@ -856,6 +1016,13 @@ impl TemplateApp {
 
         if self.build_pf_stat.proof_verified {
             ui.label(format!("Proof successfully verified and written to {}_proof.txt", self.build_pf_stat.proven_file.as_ref().unwrap().to_str().unwrap()));
+
+            if !self.build_pf_stat.proof_warnings.as_ref().unwrap().is_empty() {
+                ui.label("WARNING: while the process succeeded, the following warnings were emitted:");
+                for warning in self.build_pf_stat.proof_warnings.as_ref().unwrap() {
+                    ui.label(format!("{}", warning));
+                }
+            }
 
             ui.label("Here's a preview of the proof file you just made:");
             let ten_lines = 10.0 * ui.text_style_height(&egui::TextStyle::Body);
@@ -996,7 +1163,13 @@ impl TemplateApp {
             self.build_ts_stat.corpus_desc_dialog.update(ui);
             if let Some(path) = self.build_ts_stat.corpus_desc_dialog.take_picked() {
                 self.build_ts_stat.corpus_desc_file = Some(path.to_path_buf());
-                self.build_ts_stat.corpus_desc = read_to_string(self.build_ts_stat.corpus_desc_file.clone().unwrap()).unwrap();
+                self.build_ts_stat.corpus_desc = match read_to_string(self.build_ts_stat.corpus_desc_file.clone().unwrap()) {
+                    Ok(file_contents) => file_contents,
+                    Err(err) => {
+                        self.build_ts_stat.corpus_desc_status = Some(format!("Your corpus description file is not a UTF-8 encoded text file. Select another file.\nError: {err}"));
+                        "".to_string()
+                    },
+                };
             }
             if self.build_ts_stat.corpus_desc != "".to_string() {
 
@@ -1014,6 +1187,11 @@ impl TemplateApp {
                                 .interactive(false),
                         );
                     });
+            }
+            else {
+                if self.build_ts_stat.corpus_desc_status.is_some() {
+                    ui.label(self.build_ts_stat.corpus_desc_status.as_ref().unwrap());
+                }
             }
         }
 
@@ -1066,7 +1244,7 @@ impl TemplateApp {
 
         else {
             ui.horizontal(|ui|{
-                if ui.button("Pick corpus description .txt file").clicked() {
+                if ui.button("Pick corpus motivation .txt file").clicked() {
                     self.build_ts_stat.corpus_motiv_dialog.pick_file();
                 }
             });
@@ -1079,7 +1257,13 @@ impl TemplateApp {
             self.build_ts_stat.corpus_motiv_dialog.update(ui);
             if let Some(path) = self.build_ts_stat.corpus_motiv_dialog.take_picked() {
                 self.build_ts_stat.corpus_motiv_file = Some(path.to_path_buf());
-                self.build_ts_stat.corpus_motiv = read_to_string(self.build_ts_stat.corpus_motiv_file.clone().unwrap()).unwrap();
+                self.build_ts_stat.corpus_motiv = match read_to_string(self.build_ts_stat.corpus_motiv_file.clone().unwrap()) {
+                    Ok(file_contents) => file_contents,
+                    Err(err) => {
+                        self.build_ts_stat.corpus_motiv_status = Some(format!("Your corpus description file is not a UTF-8 encoded text file. Select another file.\nError: {err}"));
+                        "".to_string()
+                    },
+                };
             }
             if self.build_ts_stat.corpus_motiv != "".to_string() {
 
@@ -1097,6 +1281,11 @@ impl TemplateApp {
                                 .interactive(false),
                         );
                     });
+            }
+            else {
+                if self.build_ts_stat.corpus_motiv_status.is_some() {
+                    ui.label(self.build_ts_stat.corpus_motiv_status.as_ref().unwrap());
+                }
             }
         }
 
@@ -1167,7 +1356,13 @@ impl TemplateApp {
             self.build_ts_stat.user_desc_dialog.update(ui);
             if let Some(path) = self.build_ts_stat.user_desc_dialog.take_picked() {
                 self.build_ts_stat.user_desc_file = Some(path.to_path_buf());
-                self.build_ts_stat.user_desc = read_to_string(self.build_ts_stat.user_desc_file.clone().unwrap()).unwrap();
+                self.build_ts_stat.user_desc = match read_to_string(self.build_ts_stat.user_desc_file.clone().unwrap()){
+                    Ok(file_contents) => file_contents,
+                    Err(err) => {
+                        self.build_ts_stat.user_desc_status = Some(format!("Your corpus description file is not a UTF-8 encoded text file. Select another file.\nError: {err}"));
+                        "".to_string()
+                    },
+                };
             }
             if self.build_ts_stat.user_desc != "".to_string() {
 
@@ -1185,6 +1380,11 @@ impl TemplateApp {
                                 .interactive(false),
                         );
                     });
+            }
+            else {
+                if self.build_ts_stat.user_desc_status.is_some() {
+                    ui.label(self.build_ts_stat.user_desc_status.as_ref().unwrap());
+                }
             }
         }
 
@@ -1356,6 +1556,9 @@ impl TemplateApp {
     }
 
     fn page_write_blockchain(&mut self, ui: &mut egui::Ui) {
+        if self.build_ts_stat.script_running {
+            self.finish_compute_script();
+        }
         ui.heading("Step 2: Writing to the Bitcoin Blockchain");
 
         ui.label("You have created the merkle tree, whose root hash serves as a witness of existence for each file in the corpus.");
@@ -1392,11 +1595,12 @@ impl TemplateApp {
         ui.heading("Generate the OP_RETURN script");
         ui.label("First, we're going to generate the OP_RETURN script that will write the message to the blockchain.");
 
-        ui.label("1. Open Electrum and unlock your wallet with your password. Go to the Addresses tab.");
-        ui.label("2. Choose an address with a balance greater than 0. Right-click the address and choose Copy -> Address and paste it in the box below:");
+        ui.label("1. Open Electrum and unlock your wallet with your password.");
+        ui.label("2. Click Tools -> Preferences -> Units and make sure \"Base unit\" is set to \"mBTC\".");
+        ui.label("3. Go to the Addresses tab. Choose an address with a balance greater than 0. Right-click the address and choose Copy -> Address and paste it in the box below:");
         ui.add_enabled(!self.build_ts_stat.script_attempted, egui::TextEdit::singleline(&mut self.build_ts_stat.receiving_address));
 
-        ui.label("3. Next, right-click the same address and choose Copy -> Balance and paste the result in the box below:");
+        ui.label("4. Next, right-click the same address and choose Copy -> Balance and paste the result in the box below:");
         ui.add_enabled(!self.build_ts_stat.script_attempted, egui::TextEdit::singleline(&mut self.build_ts_stat.balance_string));
 
         if self.build_ts_stat.balance_string != "".to_string(){
@@ -1406,9 +1610,14 @@ impl TemplateApp {
             }
         }
 
-        ui.label("4. Click this button to generate the script:");
-        if ui.add_enabled(self.build_ts_stat.receiving_address != "".to_string() && self.build_ts_stat.balance != 0.0 && !self.build_ts_stat.script_attempted, egui::Button::new("Generate script")).clicked() {
-            self.compute_script();
+        ui.label("5. Click this button to generate the script:");
+        if ui.add_enabled(self.build_ts_stat.receiving_address != "".to_string() && self.build_ts_stat.balance != 0.0 && !self.build_ts_stat.script_attempted && !self.build_ts_stat.script_running, egui::Button::new("Generate script")).clicked() {
+            self.start_compute_script();
+        }
+
+        if self.build_ts_stat.script_running {
+            ui.spinner();
+            ui.label("Computing script...");
         }
 
         if self.build_ts_stat.script != "".to_string() {
@@ -1431,9 +1640,9 @@ impl TemplateApp {
             }
             ui.heading("Submit the transaction");
             let locktime = self.build_ts_stat.locktime.unwrap();
-            ui.label("5. In Electrum, go to the Send tab. Copy the above script and paste it in the \"Pay to\" field. If you did this right, the text in the box should be highlighted green.");
+            ui.label("6. In Electrum, go to the Send tab. Copy the above script and paste it in the \"Pay to\" field. If you did this right, the text in the box should be highlighted green.");
 
-            ui.label("6. Click \"Pay...\". This will open up a popup window titled \"New Transaction\". Click \"Tools\" in the upper-right corner and check the \"Edit Locktime\" box. This will cause the following line to appear in the New Transaction popup window:");
+            ui.label("7. Click \"Pay...\". This will open up a popup window titled \"New Transaction\". Click \"Tools\" in the upper-right corner and check the \"Edit Locktime\" box. This will cause the following line to appear in the New Transaction popup window:");
 
             ui.add_sized(
             [300.0, 40.0],
@@ -1442,8 +1651,8 @@ impl TemplateApp {
 
             ui.label(format!("Ensure that the LockTime number is EXACTLY {} (not the number in the example picture).", locktime));
             ui.label("Don't change anything else on this screen.");
-            ui.label("7. In Electrum in the New Transaction popup, click Ok. This will submit your transaction to the blockchain.");
-            ui.label("8. Click Continue below to finalize your timestamp.");
+            ui.label("8. In Electrum in the New Transaction popup, click Ok. This will submit your transaction to the blockchain.");
+            ui.label("9. Click Continue below to finalize your timestamp.");
         }
 
         if self.build_ts_stat.script_status.is_some() {
@@ -1468,6 +1677,10 @@ impl TemplateApp {
         if self.build_ts_stat.finalize_async_running {
             self.finish_finalize_timestamp();
         }
+
+        if self.build_ts_stat.find_tx_running {
+            self.finish_find_tx();
+        }
         ui.heading("Step 3: Finalizing the Timestamp");
         ui.label("On the previous page you submitted a transaction to the Bitcoin blockchain. In Electrum, you should able able to see that transaction in the History tab. Right-click the transaction, select Copy -> Transaction ID, and paste it in the box below:");
         ui.add_enabled(!self.build_ts_stat.find_tx_attempted, egui::TextEdit::singleline(&mut self.build_ts_stat.tx_hash_string));
@@ -1477,8 +1690,13 @@ impl TemplateApp {
         let find_tx_allowed = self.build_ts_stat.tx_hash_string != "".to_string() && !self.build_ts_stat.finalize_async_running && !self.build_ts_stat.tree_verified && self.build_ts_stat.finalize_status.is_none();
 
         if ui.add_enabled(find_tx_allowed, egui::Button::new("Find transaction")).clicked() {
-            self.find_tx();
+            self.start_find_tx();
         } 
+
+        if self.build_ts_stat.find_tx_running {
+            ui.spinner();
+            ui.label("Searching for the transaction on the blockchain...");
+        }
 
         if self.build_ts_stat.tx_confirmations.is_some() {
             if self.build_ts_stat.tx_confirmations.unwrap() == 0 {
@@ -1494,8 +1712,6 @@ impl TemplateApp {
                     ui.label("You can now finalize the timestamp.");
                 }
             }
-
-
         }
 
         if self.build_ts_stat.find_tx_status.is_some() {
@@ -1503,7 +1719,7 @@ impl TemplateApp {
         }
 
         if self.build_ts_stat.find_tx_attempted {
-            if ui.add_enabled(!self.build_ts_stat.finalize_status.is_some() && !self.build_ts_stat.finalize_async_running, egui::Button::new("Reset transaction hash and try again")).clicked() {
+            if ui.add_enabled(!self.build_ts_stat.finalize_status.is_some() && !self.build_ts_stat.finalize_async_running && !self.build_ts_stat.find_tx_running, egui::Button::new("Reset transaction hash and try again")).clicked() {
                 self.build_ts_stat.reset_find_tx_state();
             }
         }
@@ -1540,6 +1756,13 @@ impl TemplateApp {
             let (date, time) = convert_utc_to_datetime(self.build_ts_stat.utc);
             ui.label(format!("Date: {}", date));
             ui.label(format!("Time: {} UTC", time));
+
+            if !self.build_ts_stat.finalize_warnings.as_ref().unwrap().is_empty() {
+                ui.label("WARNING: while the finalize process succeeded, the following warnings were emitted:");
+                for warning in self.build_ts_stat.finalize_warnings.as_ref().unwrap() {
+                    ui.label(format!("{}", warning));
+                }
+            }
 
             if !self.build_ts_stat.show_more {
                 if ui.button("Show more information").clicked() {
@@ -1580,20 +1803,9 @@ impl TemplateApp {
 }
 }
 
-impl eframe::App for TemplateApp {
-    /// Called by the framework to save state before shutdown.
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, eframe::APP_KEY, self);
-    }
-
-    /// Called each time the UI needs repainting, which may be many times per second.
+impl eframe::App for AmberApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Put your widgets into a `SidePanel`, `TopBottomPanel`, `CentralPanel`, `Window` or `Area`.
-        // For inspiration and more examples, go to https://emilk.github.io/egui
-
         egui::Panel::top("top_panel").show(ui, |ui| {
-            // The top panel is often a good place for a menu bar:
-
             egui::MenuBar::new().ui(ui, |ui| {
                 // NOTE: no File->Quit on web pages!
                 let is_web = cfg!(target_arch = "wasm32");
@@ -1605,7 +1817,6 @@ impl eframe::App for TemplateApp {
                     });
                     ui.add_space(16.0);
                 }
-
                 egui::widgets::global_theme_preference_buttons(ui);
             });
         });
@@ -1658,7 +1869,7 @@ fn footer(ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(space);
             ui.add(egui::github_link_file!(
-                "https://github.com/tenchd/amber_gui/tree/main/",
+                "https://github.com/tenchd/amber",
                 "Source code."
             ));
         });
